@@ -16,7 +16,9 @@ use std::process::Command;
 use agent_busylight::harness::{self, Harness};
 use agent_busylight::{APP_NAME, HOOK_EXE, TRAY_EXE, VERSION, autostart, folder_dialog, hook, sessions, settings};
 
-use dialogs::{Answer, ask_keep_folder, ask_mode, choose_harnesses, confirm, error, info, warning};
+use dialogs::{
+    Answer, Progress, ask_keep_folder, ask_mode, choose_harnesses, confirm, error, info, warning, with_progress,
+};
 
 const TRAY_BYTES: &[u8] = include_bytes!("../../target/release/agent-busylight.exe");
 const HOOK_BYTES: &[u8] = include_bytes!("../../target/release/agent-busylight-hook.exe");
@@ -112,65 +114,12 @@ fn install(options: &Options) -> Result<(), String> {
         return Ok(());
     };
 
-    let target = sessions::data_dir();
-    files::stop_tray_app()?;
-    remove_legacy_install(&chosen);
-    let tray = target.join(TRAY_EXE);
-    files::write(&tray, TRAY_BYTES)?;
-    files::write(&target.join(HOOK_EXE), HOOK_BYTES)?;
-    for (name, text) in LICENSE_FILES {
-        files::write(&target.join(name), text.as_bytes())?;
-    }
-    let setup_copy = target.join(SETUP_EXE);
-    copy_self_to(&setup_copy)?;
-    let _ = std::fs::create_dir_all(hook::inbox_dir());
-
-    let mut wsl_lines = Vec::new();
-    let mut failures = Vec::new();
-    for harness in Harness::ALL {
-        if chosen.contains(&harness) {
-            match harness.install() {
-                Ok(distros) if !distros.is_empty() => {
-                    wsl_lines.push(format!("{}: {}", harness.name(), distros.join(", ")));
-                }
-                Ok(_) => {}
-                Err(message) => failures.push(format!("{}: {message}", harness.name())),
-            }
-        } else if harness.is_installed()
-            && let Err(message) = harness.uninstall()
-        {
-            failures.push(format!("{}: {message}", harness.name()));
-        }
-    }
-
-    let saved = settings::set_remote(remote)
-        .and_then(|()| settings::set_sessions_dir(&sessions_dir, remote))
-        .and_then(|()| settings::set_harnesses(&chosen));
-    saved.map_err(|code| format!("Could not save the settings (error {code})."))?;
-    if !remote {
-        // Only a remote server can pause its reporting; a local install starts unpaused.
-        let _ = settings::set_reporting_paused(false);
-        let _ = std::fs::create_dir_all(&sessions_dir);
-    }
-    registry::write_uninstall_entry(&setup_copy, &target, remote)
-        .map_err(|code| format!("Could not register the uninstaller (error {code})."))?;
-
-    if !autostart::enable_for(&tray) {
-        return Err("Could not set the tray app to start with Windows.".to_owned());
-    }
-    Command::new(&tray)
-        .current_dir(&target)
-        .spawn()
-        .map_err(|e| format!("Installed, but could not start the tray app: {e}"))?;
+    let failures = with_progress(options.quiet, |progress| {
+        install_files_and_hooks(progress, remote, &sessions_dir, &chosen)
+    })?;
 
     if !options.quiet {
         let mut message = finished_message(remote, &sessions_dir, &chosen);
-        if !wsl_lines.is_empty() {
-            message.push_str(&format!(
-                "\n\nAlso installed the hooks in WSL:\n{}",
-                wsl_lines.join("\n")
-            ));
-        }
         if failures.is_empty() {
             info(&message);
         } else {
@@ -187,13 +136,74 @@ fn install(options: &Options) -> Result<(), String> {
     Ok(())
 }
 
+/// The install itself; returns the hooks that couldn't be changed.
+fn install_files_and_hooks(
+    progress: &Progress,
+    remote: bool,
+    sessions_dir: &Path,
+    chosen: &[Harness],
+) -> Result<Vec<String>, String> {
+    let target = sessions::data_dir();
+    progress.step("Closing the running tray app...");
+    files::stop_tray_app()?;
+    progress.step("Copying files...");
+    remove_legacy_install(chosen);
+    let tray = target.join(TRAY_EXE);
+    files::write(&tray, TRAY_BYTES)?;
+    files::write(&target.join(HOOK_EXE), HOOK_BYTES)?;
+    for (name, text) in LICENSE_FILES {
+        files::write(&target.join(name), text.as_bytes())?;
+    }
+    let setup_copy = target.join(SETUP_EXE);
+    copy_self_to(&setup_copy)?;
+    let _ = std::fs::create_dir_all(hook::inbox_dir());
+
+    let mut failures = Vec::new();
+    for harness in Harness::ALL {
+        if chosen.contains(&harness) {
+            progress.step(&format!("Adding the {} hooks (also in WSL)...", harness.name()));
+            if let Err(message) = harness.install() {
+                failures.push(format!("{}: {message}", harness.name()));
+            }
+        } else if harness.is_installed() {
+            progress.step(&format!("Removing the {} hooks...", harness.name()));
+            if let Err(message) = harness.uninstall() {
+                failures.push(format!("{}: {message}", harness.name()));
+            }
+        }
+    }
+
+    progress.step("Saving settings...");
+    let saved = settings::set_remote(remote)
+        .and_then(|()| settings::set_sessions_dir(sessions_dir, remote))
+        .and_then(|()| settings::set_harnesses(chosen));
+    saved.map_err(|code| format!("Could not save the settings (error {code})."))?;
+    if !remote {
+        // Only a remote server can pause its reporting; a local install starts unpaused.
+        let _ = settings::set_reporting_paused(false);
+        let _ = std::fs::create_dir_all(sessions_dir);
+    }
+    registry::write_uninstall_entry(&setup_copy, &target, remote)
+        .map_err(|code| format!("Could not register the uninstaller (error {code})."))?;
+
+    progress.step("Starting the tray app...");
+    if !autostart::enable_for(&tray) {
+        return Err("Could not set the tray app to start with Windows.".to_owned());
+    }
+    Command::new(&tray)
+        .current_dir(&target)
+        .spawn()
+        .map_err(|e| format!("Installed, but could not start the tray app: {e}"))?;
+    Ok(failures)
+}
+
 /// The mode, sessions folder and harnesses; `None` means setup was cancelled.
 fn ask(options: &Options) -> Option<(bool, PathBuf, Vec<Harness>)> {
     let remote = match options.remote {
         Some(remote) => remote,
         // An existing install keeps its mode when updated quietly.
         None if options.quiet => settings::is_remote(),
-        None => match ask_mode() {
+        None => match ask_mode(settings::is_remote()) {
             Answer::Local => false,
             Answer::Remote => true,
             Answer::Cancel => return None,
@@ -273,36 +283,20 @@ fn choose_sessions_dir(options: &Options, remote: bool) -> Option<PathBuf> {
 }
 
 fn finished_message(remote: bool, sessions_dir: &Path, chosen: &[Harness]) -> String {
-    let next = if chosen.is_empty() {
-        "No agent hooks were installed. Add them from the tray menu (Hooks) once an agent is installed.".to_owned()
-    } else {
-        let steps: Vec<&str> = chosen
-            .iter()
-            .map(|harness| match harness {
-                Harness::Copilot => {
-                    "- GitHub Copilot: start a NEW chat in VS Code (session target: Copilot) or Copilot CLI."
-                }
-                Harness::Claude => "- Claude Code: start a NEW session (CLI, VS Code or desktop app).",
-            })
-            .collect();
+    let where_ = if remote { " on this server" } else { "" };
+    let mut message = if chosen.is_empty() {
         format!(
-            "Chats and sessions that are already open don't load new hooks:\n{}",
-            steps.join("\n")
+            "{APP_NAME} {VERSION} is installed{where_}, but drives the light for no agent yet. \
+             Choose agents from the tray menu (Hooks)."
         )
+    } else {
+        format!("{APP_NAME} {VERSION} is installed{where_}.\n\nTo start seeing the light, start a new session.")
     };
-    if !remote {
-        return format!("{APP_NAME} {VERSION} is installed and running in the system tray.\n\n{next}");
-    }
-    let mut message = format!(
-        "{APP_NAME} {VERSION} is installed on this server. Its tray icon shows what your light shows.\n\n\
-         Chats here are reported to:\n{}\n\n{next}",
-        sessions_dir.display()
-    );
-    if !sessions_dir.is_dir() {
+    if remote && !sessions_dir.is_dir() {
         message.push_str(&format!(
-            "\n\nWarning: that folder can't be reached right now. In Remote Desktop Connection, \
-             share drive C: (Local Resources > More > Drives), make sure {APP_NAME} {VERSION} is \
-             installed on your PC, and reconnect. You can change the folder later from the tray menu."
+            "\n\nWarning: your PC's folder can't be reached right now:\n{}\n\nIn Remote Desktop \
+             Connection, share drive C: (Local Resources > More > Drives) and reconnect.",
+            sessions_dir.display()
         ));
     }
     message
@@ -324,27 +318,33 @@ fn uninstall(options: &Options) -> Result<(), String> {
     let target = sessions::data_dir();
     let remote = settings::is_remote();
     let sessions_dir = settings::sessions_dir();
-    files::stop_tray_app()?;
-    autostart::disable();
-    registry::delete_uninstall_entry();
-    let failures: Vec<String> = Harness::ALL
-        .into_iter()
-        .filter_map(|harness| harness.uninstall().err().map(|e| format!("{}: {e}", harness.name())))
-        .collect();
-    remove_legacy_install(&[]);
-    files::remove_dir(&hook::inbox_dir());
-    files::remove(&target.join(TRAY_EXE));
-    files::remove(&target.join(HOOK_EXE));
-    for (name, _) in LICENSE_FILES {
-        files::remove(&target.join(name));
-    }
-    if remote {
-        // The folder is on the user's PC; remove only this server's chats from it.
-        files::remove_prefixed(&sessions_dir, &settings::file_prefix(true));
-    } else {
-        files::remove_dir(&sessions_dir);
-    }
-    settings::delete_all();
+    let failures = with_progress(options.quiet, |progress| -> Result<Vec<String>, String> {
+        progress.step("Closing the tray app...");
+        files::stop_tray_app()?;
+        autostart::disable();
+        registry::delete_uninstall_entry();
+        progress.step("Removing the hooks (also in WSL)...");
+        let failures: Vec<String> = Harness::ALL
+            .into_iter()
+            .filter_map(|harness| harness.uninstall().err().map(|e| format!("{}: {e}", harness.name())))
+            .collect();
+        progress.step("Removing files...");
+        remove_legacy_install(&[]);
+        files::remove_dir(&hook::inbox_dir());
+        files::remove(&target.join(TRAY_EXE));
+        files::remove(&target.join(HOOK_EXE));
+        for (name, _) in LICENSE_FILES {
+            files::remove(&target.join(name));
+        }
+        if remote {
+            // The folder is on the user's PC; remove only this server's chats from it.
+            files::remove_prefixed(&sessions_dir, &settings::file_prefix(true));
+        } else {
+            files::remove_dir(&sessions_dir);
+        }
+        settings::delete_all();
+        Ok(failures)
+    })?;
 
     let setup_copy = target.join(SETUP_EXE);
     let running_from_install = std::env::current_exe().is_ok_and(|exe| files::same_file(&exe, &setup_copy));

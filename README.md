@@ -45,7 +45,7 @@ Copilot / Claude Code ──hooks──▶ agent-busylight-hook.exe ──▶ ~/
 
 1. Plug in the Busylight.
 2. Run `agent-busylight-setup-<version>.exe` (or build it yourself, see [Building](#building)).
-3. When asked whether the Busylight is plugged into this computer, choose **Yes**.
+3. When asked where the Busylight is plugged in, choose **This computer**, then **Next**.
 4. Tick the agents whose hooks to install. Setup lists GitHub Copilot and Claude Code, marks each as found or not found, and ticks the ones it found.
 5. Start a **new** chat or session in the agent and send a prompt. The light should pulse red while the agent works and turn green when it finishes. For Copilot in VS Code, use the **Copilot** session target; to use the **Local** session target as well, see [Local session target](#local-session-target-optional) below.
 
@@ -157,7 +157,7 @@ If you run your agent on a server you reach over Remote Desktop, the hooks run o
 
 1. Install agent-busylight on your PC (the one with the light), as above.
 2. In Remote Desktop Connection, go to **Show Options → Local Resources → More…**, tick **Drives → Local Disk (C:)**, and connect.
-3. On the server, run the same setup exe and choose **No** when asked whether the Busylight is plugged into this computer.
+3. On the server, run the same setup exe. When asked where the Busylight is plugged in, choose **Another PC**, then **Next**.
 4. Confirm your PC's sessions folder, as seen from the server. The suggestion is `\\tsclient\C\Users\<server username>\.agent-busylight\sessions`. If your username on the PC is different, choose **No** and type the right `\\tsclient\...` path in the folder picker's box.
 5. Tick the agents you use on the server.
 6. Start a new chat or session on the server.
