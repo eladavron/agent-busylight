@@ -14,6 +14,7 @@ pub mod sessions;
 pub mod settings;
 pub mod tray;
 mod usb;
+mod watch;
 pub mod wsl;
 
 use std::path::PathBuf;

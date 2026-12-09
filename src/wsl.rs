@@ -30,7 +30,16 @@ pub fn inbox_command(inbox: &str, event: &str) -> String {
 
 /// Installed distros, except Docker Desktop's internal ones.
 pub fn distros() -> Vec<String> {
-    let Ok(output) = wsl().args(["--list", "--quiet"]).stdin(Stdio::null()).output() else {
+    list(&["--list", "--quiet"])
+}
+
+/// The distros that are running now.
+pub fn running_distros() -> Vec<String> {
+    list(&["--list", "--running", "--quiet"])
+}
+
+fn list(args: &[&str]) -> Vec<String> {
+    let Ok(output) = wsl().args(args).stdin(Stdio::null()).output() else {
         return Vec::new();
     };
     if !output.status.success() {

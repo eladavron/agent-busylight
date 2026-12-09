@@ -31,6 +31,7 @@ Copilot / Claude Code ──hooks──▶ agent-busylight-hook.exe ──▶ ~/
 
 - **Hook:** the agent runs `agent-busylight-hook.exe <Event>` on each event (prompt sent, tool use, turn finished and so on). It writes that chat's state to a small file and exits right away.
 - **Tray app:** `agent-busylight.exe` reads those files and drives the light. It has to keep running because the Busylight switches itself off a few seconds after the last USB message. It uses about 12 MB of memory and very little CPU.
+- **Copilot session logs:** the tray app also follows Copilot's session logs (`~/.copilot/session-state/<chat>/events.jsonl`), for chats whose hooks don't run. See [Copilot hooks turned off by your organization](#copilot-hooks-turned-off-by-your-organization).
 
 ## Requirements
 
@@ -82,7 +83,7 @@ The icon is a dot in the light's current colour (a grey ring when no chat is act
 - **Status lines:** what the light is showing, how many chats are working, and whether the light is connected.
 - **Pause light:** turns the light off until you untick it, for example during a meeting.
 - **Sessions folder...:** where chat states are stored; `~/.agent-busylight/sessions` by default. Opens a folder picker at the current folder, then asks you to confirm: the change applies to new chats, and chats that are open now disappear from the light until their next activity.
-- **Hooks:** one entry per agent (GitHub Copilot, Claude Code), ticked when its hooks are installed. Click one to add or remove its hooks, on Windows and in WSL. An agent that isn't ticked and wasn't found shows "(not detected)"; you can still add its hooks. Use this after installing an agent, or to stop one agent driving the light.
+- **Hooks:** one entry per agent (GitHub Copilot, Claude Code), ticked when its hooks are installed. Click one to add or remove its hooks, on Windows and in WSL. An agent that isn't ticked and wasn't found shows "(not detected)"; you can still add its hooks. Use this after installing an agent, or to stop one agent driving the light. Unticking GitHub Copilot also stops the tray app following Copilot's session logs.
 - **Start with Windows:** turns autostart on or off.
 - **Quit:** turns the light off and exits.
 
@@ -105,6 +106,18 @@ Claude Code doesn't run a hook when you interrupt a turn with Esc, so the light 
 
 If your organization sets `allowManagedHooksOnly` in Claude Code's managed settings, your own hooks don't run, and Claude Code can't drive the light.
 
+## Copilot hooks turned off by your organization
+
+If your organization disables Copilot preview features, VS Code 1.150 and later forces `chat.useHooks` off, and the Copilot session target no longer runs hook files such as `agent-busylight.json`. Copilot CLI still runs them.
+
+Copilot still writes each chat's events to `~/.copilot/session-state/<chat>/events.jsonl`, so the tray app follows those logs too, while the GitHub Copilot hooks are ticked:
+
+- A chat whose hook runs (Copilot CLI, or VS Code where hooks are allowed) is left to the hook: once the hook updates that chat, the tray app stops reading its log.
+- Every second it checks only the logs' sizes and times; logs with no activity for 30 minutes are checked every 10 seconds. It reads only what was added, and only the last 64 KB of a log it hasn't read before.
+- Chats in WSL distros are followed through `\\wsl.localhost` every 5 seconds, only in running distros.
+- On an RDP server, the server's tray app follows the server's logs and reports the chats to your PC, like the hook does. The server's tray app must be running for this.
+- The logs are an internal Copilot format, so a Copilot update could stop this working.
+
 ## Local session target (optional)
 
 The **Local** session target (VS Code's older built-in agent) only runs hooks if these settings are on. Add them to your VS Code `settings.json`:
@@ -124,7 +137,7 @@ Local chats don't report when they close, so an idle Local chat stops counting a
 
 With both Copilot and Claude Code hooks installed, a Local chat may run both, since it reads both files. That's harmless: both write the same state for the same chat.
 
-If your organization disables Copilot preview features, VS Code forces `chat.useHooks` off and Local chats can't drive the light. The **Copilot** session target is not affected.
+If your organization disables Copilot preview features, VS Code forces `chat.useHooks` off and Local chats can't drive the light. From VS Code 1.150 this also stops the hooks of the **Copilot** session target; the tray app then follows Copilot's session logs instead (see [Copilot hooks turned off by your organization](#copilot-hooks-turned-off-by-your-organization)).
 
 ## WSL
 
@@ -181,7 +194,7 @@ These and the colours are constants in `src/sessions.rs` and `src/light.rs`; cha
   '{"session_id":"test"}' | & "$HOME\.agent-busylight\agent-busylight-hook.exe" SessionEnd
   ```
 
-- **Light stays red after pressing Esc.** It goes green on your next prompt, or after 15 minutes (about a minute with Claude Code).
+- **Light stays red after pressing Esc.** It goes green on your next prompt, or after 15 minutes (about a minute with Claude Code). Copilot chats followed through their session logs turn green straight away.
 - **Permission prompts don't turn the light yellow (Copilot).** Copilot only documents that event for Copilot CLI, so in VS Code yellow may only appear when the agent asks a question. Claude Code reports permission prompts everywhere.
 - **"Could not add the Claude Code hooks".** Usually `~/.claude/settings.json` isn't valid JSON. Fix it (Claude Code shows the error too), then use **Hooks** in the tray menu.
 - **Antivirus or SmartScreen warns about the exe.** The exes aren't code-signed. Build them yourself from source if your organisation requires it.

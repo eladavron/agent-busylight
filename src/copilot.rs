@@ -21,6 +21,14 @@ const EVENTS: &[(&str, &str)] = &[
     ("notification", "Notification"),
 ];
 
+/// The hook exe's name for a Copilot hook event.
+pub fn hook_event(copilot_event: &str) -> Option<&'static str> {
+    EVENTS
+        .iter()
+        .find(|&&(key, _)| key == copilot_event)
+        .map(|&(_, event)| event)
+}
+
 /// `COPILOT_HOME` replaces `~/.copilot` when set.
 pub fn config_dir() -> PathBuf {
     std::env::var_os("COPILOT_HOME")

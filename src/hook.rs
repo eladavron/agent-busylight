@@ -12,13 +12,13 @@ use serde_json::Value;
 use crate::sessions::Light;
 use crate::settings;
 
-const ASK_TOOLS: &[&str] = &["vscode_askQuestions", "ask_user", "AskUserQuestion"];
-const ATTENTION_NOTIFICATIONS: &[&str] = &["permission_prompt", "elicitation_dialog"];
+pub(crate) const ASK_TOOLS: &[&str] = &["vscode_askQuestions", "ask_user", "AskUserQuestion"];
+pub(crate) const ATTENTION_NOTIFICATIONS: &[&str] = &["permission_prompt", "elicitation_dialog"];
 /// Claude Code sends it a minute after a turn ends; it also ends a turn
 /// interrupted with Esc, which sends no Stop.
 const IDLE_NOTIFICATION: &str = "idle_prompt";
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     Set(Light),
     End,
@@ -90,13 +90,20 @@ fn text<'a>(payload: &'a Value, key: &str) -> Option<&'a str> {
     payload.get(key).and_then(Value::as_str)
 }
 
+/// Claude Code sends `tool_name`, Copilot CLI `toolName`, and the VS Code agent
+/// a `toolCalls` list.
+fn tool_names(payload: &Value) -> impl Iterator<Item = &str> {
+    let calls = payload.get("toolCalls").and_then(Value::as_array).into_iter().flatten();
+    text(payload, "tool_name")
+        .into_iter()
+        .chain(text(payload, "toolName"))
+        .chain(calls.filter_map(|call| text(call, "name")))
+}
+
 pub fn classify(event: &str, payload: &Value) -> Option<Action> {
     match event {
         "PreToolUse" => {
-            let tool = text(payload, "tool_name")
-                .or_else(|| text(payload, "toolName"))
-                .unwrap_or("");
-            let state = if ASK_TOOLS.contains(&tool) {
+            let state = if tool_names(payload).any(|tool| ASK_TOOLS.contains(&tool)) {
                 Light::Attention
             } else {
                 Light::Busy
@@ -105,7 +112,8 @@ pub fn classify(event: &str, payload: &Value) -> Option<Action> {
         }
         // Claude Code, the moment it asks to approve a tool.
         "PermissionRequest" => Some(Action::Set(Light::Attention)),
-        "Notification" => match text(payload, "notification_type")? {
+        // Claude Code sends notification_type, Copilot notificationType.
+        "Notification" => match text(payload, "notification_type").or_else(|| text(payload, "notificationType"))? {
             kind if ATTENTION_NOTIFICATIONS.contains(&kind) => Some(Action::Set(Light::Attention)),
             IDLE_NOTIFICATION => Some(Action::Set(Light::Idle)),
             _ => None,
@@ -147,17 +155,22 @@ fn record(dir: &Path, name: &str, action: Action) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&tmp, state.as_str())?;
+    replace(&tmp, &path)
+}
+
+/// Renames `tmp` over `path`, deleting `tmp` if that fails.
+pub(crate) fn replace(tmp: &Path, path: &Path) -> io::Result<()> {
     // Another hook for the same chat may be replacing the file at this moment.
-    let mut result = fs::rename(&tmp, &path);
+    let mut result = fs::rename(tmp, path);
     for _ in 0..3 {
         if result.is_ok() {
             break;
         }
         sleep(Duration::from_millis(20));
-        result = fs::rename(&tmp, &path);
+        result = fs::rename(tmp, path);
     }
     if result.is_err() {
-        let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_file(tmp);
     }
     result
 }
@@ -192,6 +205,13 @@ mod tests {
             Some(Action::Set(Light::Busy))
         );
         assert_eq!(
+            classify(
+                "PreToolUse",
+                &json!({"toolCalls": [{"name": "view"}, {"name": "ask_user"}]})
+            ),
+            Some(Action::Set(Light::Attention))
+        );
+        assert_eq!(
             classify("Notification", &json!({"notification_type": "permission_prompt"})),
             Some(Action::Set(Light::Attention))
         );
@@ -204,6 +224,10 @@ mod tests {
             Some(Action::Set(Light::Idle))
         );
         assert_eq!(classify("Notification", &empty), None);
+        assert_eq!(
+            classify("Notification", &json!({"notificationType": "permission_prompt"})),
+            Some(Action::Set(Light::Attention))
+        );
     }
 
     #[test]

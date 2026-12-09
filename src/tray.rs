@@ -28,7 +28,7 @@ use crate::harness::Harness;
 use crate::icons::Icons;
 use crate::light::{self, Report, Shared};
 use crate::sessions::Light;
-use crate::{APP_NAME, autostart, folder_dialog, settings, wide};
+use crate::{APP_NAME, autostart, folder_dialog, settings, watch, wide};
 
 /// Registered by the tray window; the setup exe finds the running tray app by it.
 pub const WINDOW_CLASS: &str = "AgentBusylightTray";
@@ -111,6 +111,9 @@ pub fn run() {
                 PostMessageW(hwnd_value as HWND, WM_REPORT, 0, 0);
             });
         });
+        // Not joined on exit: it only writes state files, and WSL reads can be slow.
+        let watcher_shared = Arc::clone(&shared);
+        std::thread::spawn(move || watch::run(&watcher_shared));
 
         let app = App {
             hwnd,
