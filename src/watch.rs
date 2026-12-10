@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::harness::Harness;
 use crate::hook::{self, Action};
 use crate::light::Shared;
-use crate::sessions::{IDLE_STALE, Light};
+use crate::sessions::{self, IDLE_STALE, Light};
 use crate::{copilot, settings, wsl};
 
 const LOCAL_POLL: Duration = Duration::from_secs(1);
@@ -31,6 +31,7 @@ const MAX_READ: u64 = 1024 * 1024;
 const EVENTS_FILE: &str = "events.jsonl";
 /// A log older than this when read gets a backdated state file.
 const BACKDATE_AFTER: Duration = Duration::from_secs(10);
+const LOG_LIMIT: u64 = 256 * 1024;
 
 struct Chat {
     /// Read up to here.
@@ -39,11 +40,9 @@ struct Chat {
     seen: (u64, Option<SystemTime>),
     checked_at: Option<Instant>,
     quiet: bool,
-    /// The state file's time when following started. Any other time that we
-    /// didn't write means the chat's hook wrote it.
+    /// The time of a hook-written state file found when following started,
+    /// left from an earlier chat run; only a change to it means the hook runs.
     found: Option<SystemTime>,
-    /// The time of the state file we last wrote.
-    written: Option<SystemTime>,
     /// Its hook reports it, so its log isn't read any more.
     hooked: bool,
 }
@@ -55,8 +54,7 @@ impl Chat {
             seen: (0, None),
             checked_at: None,
             quiet: false,
-            found: modified(state_file),
-            written: None,
+            found: hook_written(state_file),
             hooked: false,
         }
     }
@@ -76,6 +74,11 @@ type Chats = HashMap<String, Chat>;
 pub fn run(shared: &Shared) {
     let local_root = copilot::config_dir().join("session-state");
     let prefix = settings::file_prefix(shared.remote);
+    log(&format!(
+        "started: reading {}, writing to {}",
+        local_root.display(),
+        shared.sessions_dir().display()
+    ));
     let mut local = Chats::new();
     // Distro -> its session-state folders and their chats.
     let mut wsl_roots: HashMap<String, Vec<(PathBuf, Chats)>> = HashMap::new();
@@ -249,47 +252,79 @@ fn modified(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|meta| meta.modified()).ok()
 }
 
+/// The hook writes just the state; the watcher ends it with a newline, which
+/// readers ignore. So the content shows who wrote the file. File times can't:
+/// over RDP drive sharing they aren't reliable right after a write.
+fn hook_written(path: &Path) -> Option<SystemTime> {
+    let text = fs::read_to_string(path).ok()?;
+    (!text.ends_with('\n') && Light::parse(&text).is_some()).then(|| modified(path))?
+}
+
 /// `age`: how long ago the log last changed.
 fn apply(id: &str, action: Action, chat: &mut Chat, age: Duration, output: &Output) {
     let path = state_path(id, output);
-    // Compared with times of the same file only: on an RDP server they come
-    // from the PC's clock, not this computer's.
-    let current = modified(&path);
-    if current.is_some() && current != chat.written && current != chat.found {
+    let by_hook = hook_written(&path);
+    if by_hook.is_some() && by_hook != chat.found {
         chat.hooked = true;
+        log(&format!("chat {id}: its hook reports it, so its log is no longer read"));
         return;
     }
     match action {
         Action::End => {
             let _ = fs::remove_file(&path);
-            chat.written = None;
             chat.found = None;
         }
         Action::Set(_) if output.paused => {}
-        Action::Set(state) => chat.written = write(&path, state, age),
+        Action::Set(state) => {
+            if let Err(error) = write(&path, state, age) {
+                log(&format!("chat {id}: could not write {}: {error}", path.display()));
+            }
+        }
     }
 }
 
-/// Writes the state; returns the file's time. A log that was already quiet when
-/// first read is backdated by its age, so the stale rules count from the chat's
-/// last activity. Otherwise the file keeps the time its folder gives it, which
-/// on an RDP server is the PC's clock, so finish blinks still work there.
-fn write(path: &Path, state: Light, age: Duration) -> Option<SystemTime> {
-    fs::create_dir_all(path.parent()?).ok()?;
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&tmp, state.as_str()).ok()?;
-    hook::replace(&tmp, path).ok()?;
-    let written = modified(path)?;
-    if age < BACKDATE_AFTER {
-        return Some(written);
+/// Writes the state. A log that was already quiet when first read is backdated
+/// by its age, so the stale rules count from the chat's last activity. Otherwise
+/// the file keeps the time its folder gives it, which on an RDP server is the
+/// PC's clock, so finish blinks still work there.
+fn write(path: &Path, state: Light, age: Duration) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
     }
-    let time = written.checked_sub(age)?;
-    // On failure the file keeps its write time, which is still a valid state.
-    let _ = File::options()
-        .write(true)
-        .open(path)
-        .and_then(|file| file.set_modified(time));
-    modified(path)
+    let text = format!("{}\n", state.as_str());
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let replaced = fs::write(&tmp, &text).and_then(|()| hook::replace(&tmp, path));
+    if replaced.is_err() {
+        // Renaming over an existing file can fail on RDP-shared drives.
+        fs::write(path, &text)?;
+    }
+    if age >= BACKDATE_AFTER
+        && let Some(time) = modified(path).and_then(|written| written.checked_sub(age))
+    {
+        // On failure the file keeps its write time, which is still a valid state.
+        let _ = File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(time));
+    }
+    Ok(())
+}
+
+/// Appends to `~/.agent-busylight/watch.log`, for troubleshooting; starts it
+/// afresh once it grows past `LOG_LIMIT`.
+fn log(message: &str) {
+    use std::io::Write;
+    let path = sessions::data_dir().join("watch.log");
+    if fs::metadata(&path).is_ok_and(|meta| meta.len() > LOG_LIMIT) {
+        let _ = fs::remove_file(&path);
+    }
+    let seconds = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    if let Ok(mut file) = File::options().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{seconds} {message}");
+    }
 }
 
 #[cfg(test)]
@@ -355,17 +390,26 @@ mod tests {
 
         append("{\"type\":\"user.message\",\"data\":{}}\n{\"type\":\"hook.start\",\"da");
         scan_now(&mut chats);
-        assert_eq!(fs::read_to_string(&state).unwrap(), "busy");
+        assert_eq!(fs::read_to_string(&state).unwrap(), "busy\n");
         // Fresh enough for the finish blink.
         let age = SystemTime::now()
             .duration_since(modified(&state).unwrap())
             .unwrap_or_default();
         assert!(age < Duration::from_secs(2), "{age:?}");
 
+        // Its time changing behind our back (as over RDP drive sharing) doesn't
+        // make it the hook's.
+        File::options()
+            .write(true)
+            .open(&state)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(1))
+            .unwrap();
         // The incomplete line is read once it's finished.
         append("ta\":{\"hookType\":\"agentStop\",\"input\":{}}}\n");
         scan_now(&mut chats);
-        assert_eq!(fs::read_to_string(&state).unwrap(), "idle");
+        assert!(!chats["chat-1"].hooked);
+        assert_eq!(fs::read_to_string(&state).unwrap(), "idle\n");
 
         // The hook writes the state itself: the log is no longer read.
         std::thread::sleep(Duration::from_millis(20));
@@ -408,7 +452,7 @@ mod tests {
         scan(&logs, &mut chats, &output, Instant::now());
 
         assert!(!chats["chat-2"].hooked);
-        assert_eq!(fs::read_to_string(&state).unwrap(), "busy");
+        assert_eq!(fs::read_to_string(&state).unwrap(), "busy\n");
         let age = SystemTime::now().duration_since(modified(&state).unwrap()).unwrap();
         assert!(age > ten_minutes - Duration::from_secs(5), "{age:?}");
 

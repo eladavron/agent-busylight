@@ -187,6 +187,7 @@ These and the colours are constants in `src/sessions.rs` and `src/light.rs`; cha
   - **Claude Code:** run `/hooks` in a session; the events should list commands running `agent-busylight-hook.exe`.
 - **"Migrate Hook" warning on `busylight.json`.** That's the hooks file of copilot-busylight 0.2.0 and earlier. Run the current setup exe on each machine (your PC and any RDP server); it removes the old file. Don't use **Migrate with Agent** on it.
 - **Check the tray app.** Hover over the tray icon: it shows the current state and whether the light is connected. If the state changes but the light shows "not connected", replug the light; the app retries every 5 seconds.
+- **Copilot chats followed through their session logs don't update.** Look at `~/.agent-busylight/watch.log` on the computer where the chat runs (the server, over RDP). It lists the folders being followed, state files that couldn't be written, and chats left to their hooks.
 - **Test without an agent.** Pipe a fake event into the hook and watch the light and tray icon:
 
   ```powershell
