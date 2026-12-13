@@ -4,7 +4,7 @@
 use std::f32::consts::TAU;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Mutex, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -18,7 +18,6 @@ pub const BUSY_COLOR: (u8, u8, u8) = (255, 0, 0);
 pub const ATTENTION_COLOR: (u8, u8, u8) = (255, 200, 0);
 
 const FRAME: Duration = Duration::from_millis(50);
-const POLL: Duration = Duration::from_millis(250);
 /// RDP drive sharing is slow, so a remote tray reads less often.
 const REMOTE_POLL: Duration = Duration::from_secs(2);
 const PULSE_PERIOD_SECS: f32 = 2.0;
@@ -40,19 +39,34 @@ pub struct Shared {
     pub remote: bool,
     pub paused: AtomicBool,
     pub stop: AtomicBool,
+    /// How often chat states and Copilot's session logs are checked, in ms.
+    poll_ms: AtomicU32,
     report: Mutex<Report>,
     sessions_dir: Mutex<PathBuf>,
 }
 
 impl Shared {
-    pub fn new(remote: bool, sessions_dir: PathBuf, paused: bool) -> Shared {
+    pub fn new(remote: bool, sessions_dir: PathBuf, paused: bool, poll_ms: u32) -> Shared {
         Shared {
             remote,
             paused: AtomicBool::new(paused),
             stop: AtomicBool::new(false),
+            poll_ms: AtomicU32::new(poll_ms),
             report: Mutex::default(),
             sessions_dir: Mutex::new(sessions_dir),
         }
+    }
+
+    pub fn poll(&self) -> Duration {
+        Duration::from_millis(self.poll_ms.load(Relaxed).into())
+    }
+
+    pub fn poll_ms(&self) -> u32 {
+        self.poll_ms.load(Relaxed)
+    }
+
+    pub fn set_poll_ms(&self, ms: u32) {
+        self.poll_ms.store(ms, Relaxed);
     }
 
     pub fn report(&self) -> Report {
@@ -108,7 +122,6 @@ impl Lamp {
 /// Runs until `shared.stop` is set; calls `notify` whenever the report changes.
 pub fn run(shared: &Shared, notify: impl Fn()) {
     let remote = shared.remote;
-    let poll = if remote { REMOTE_POLL } else { POLL };
     let start = Instant::now();
     let mut lamp = Lamp {
         device: None,
@@ -138,6 +151,7 @@ pub fn run(shared: &Shared, notify: impl Fn()) {
             tracker = Tracker::default();
             last_poll = None;
         }
+        let poll = if remote { REMOTE_POLL } else { shared.poll() };
         if last_poll.is_none_or(|at| now - at >= poll) {
             last_poll = Some(now);
             hook::drain_inbox(&inbox, true);

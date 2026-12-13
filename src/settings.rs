@@ -123,6 +123,20 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
     normalize(a) == normalize(b)
 }
 
+/// The choices in the tray menu for how often chat states are checked, in ms.
+pub const POLL_CHOICES: [u32; 4] = [250, 500, 750, 1000];
+
+/// How often the tray app checks chat states and Copilot's session logs, in ms.
+pub fn poll_ms() -> u32 {
+    registry::get_dword(KEY, "PollMs")
+        .filter(|ms| POLL_CHOICES.contains(ms))
+        .unwrap_or(POLL_CHOICES[0])
+}
+
+pub fn set_poll_ms(ms: u32) -> Result<(), WIN32_ERROR> {
+    registry::set_dword(KEY, "PollMs", ms)
+}
+
 /// Remote only: the hook stops reporting this server's chats.
 pub fn is_reporting_paused() -> bool {
     registry::get_dword(KEY, "Paused") == Some(1)

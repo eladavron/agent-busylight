@@ -84,6 +84,7 @@ The icon is a dot in the light's current colour (a grey ring when no chat is act
 - **Pause light:** turns the light off until you untick it, for example during a meeting.
 - **Sessions folder...:** where chat states are stored; `~/.agent-busylight/sessions` by default. Opens a folder picker at the current folder, then asks you to confirm: the change applies to new chats, and chats that are open now disappear from the light until their next activity.
 - **Hooks:** one entry per agent (GitHub Copilot, Claude Code), ticked when its hooks are installed. Click one to add or remove its hooks, on Windows and in WSL. An agent that isn't ticked and wasn't found shows "(not detected)"; you can still add its hooks. Use this after installing an agent, or to stop one agent driving the light. Unticking GitHub Copilot also stops the tray app following Copilot's session logs.
+- **Check for changes every:** how often the tray app checks chat states and Copilot's session logs: 250 ms (the default), 500 ms, 750 ms or 1 s. Shorter means the light reacts sooner.
 - **Start with Windows:** turns autostart on or off.
 - **Quit:** turns the light off and exits.
 
@@ -113,7 +114,7 @@ If your organization disables Copilot preview features, VS Code 1.150 and later 
 Copilot still writes each chat's events to `~/.copilot/session-state/<chat>/events.jsonl`, so the tray app follows those logs too, while the GitHub Copilot hooks are ticked:
 
 - A chat whose hook runs (Copilot CLI, or VS Code where hooks are allowed) is left to the hook: once the hook updates that chat, the tray app stops reading its log.
-- Every second it checks only the logs' sizes and times; logs with no activity for 30 minutes are checked every 10 seconds. It reads only what was added, and only the last 64 KB of a log it hasn't read before.
+- Every 250 ms (set under **Check for changes every** in the tray menu) it checks only the logs' sizes and times, which takes a few milliseconds. It reads only what was added, and only the last 64 KB of a log it hasn't read before.
 - Chats in WSL distros are followed through `\\wsl.localhost` every 5 seconds, only in running distros.
 - On an RDP server, the server's tray app follows the server's logs and reports the chats to your PC, like the hook does. The server's tray app must be running for this.
 - The logs are an internal Copilot format, so a Copilot update could stop this working.

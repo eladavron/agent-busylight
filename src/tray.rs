@@ -41,6 +41,8 @@ const CMD_QUIT: i32 = 3;
 const CMD_FOLDER: i32 = 4;
 /// Plus the harness's index in `Harness::ALL`.
 const CMD_HOOKS: i32 = 10;
+/// Plus the index in `settings::POLL_CHOICES`.
+const CMD_POLL: i32 = 20;
 
 /// Set while hooks are being added or removed in the background.
 static HOOKS_BUSY: AtomicBool = AtomicBool::new(false);
@@ -103,7 +105,12 @@ pub fn run() {
         let remote = settings::is_remote();
         // Remote pause is stored, because the hook (a separate process) must obey it too.
         let paused = remote && settings::is_reporting_paused();
-        let shared = Arc::new(Shared::new(remote, settings::sessions_dir(), paused));
+        let shared = Arc::new(Shared::new(
+            remote,
+            settings::sessions_dir(),
+            paused,
+            settings::poll_ms(),
+        ));
         let worker_shared = Arc::clone(&shared);
         let hwnd_value = hwnd as usize;
         let worker = std::thread::spawn(move || {
@@ -172,7 +179,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
 
 /// The menu loop re-enters the window procedure, so no borrow is held across it.
 fn show_menu() {
-    let Some((hwnd, report, remote)) = with_app(|app| (app.hwnd, app.shared.report(), app.shared.remote)) else {
+    let Some((hwnd, report, remote, poll_ms)) =
+        with_app(|app| (app.hwnd, app.shared.report(), app.shared.remote, app.shared.poll_ms()))
+    else {
         return;
     };
     let command = unsafe {
@@ -213,6 +222,26 @@ fn show_menu() {
             );
         }
         AppendMenuW(menu, MF_STRING | MF_POPUP, hooks_menu as usize, wide("Hooks").as_ptr());
+        let poll_menu = CreatePopupMenu();
+        for (index, &ms) in settings::POLL_CHOICES.iter().enumerate() {
+            let label = if ms % 1000 == 0 {
+                format!("{} s", ms / 1000)
+            } else {
+                format!("{ms} ms")
+            };
+            AppendMenuW(
+                poll_menu,
+                MF_STRING | if ms == poll_ms { MF_CHECKED } else { 0 },
+                (CMD_POLL + index as i32) as usize,
+                wide(&label).as_ptr(),
+            );
+        }
+        AppendMenuW(
+            menu,
+            MF_STRING | MF_POPUP,
+            poll_menu as usize,
+            wide("Check for changes every").as_ptr(),
+        );
         add(
             MF_STRING | if autostart::is_enabled() { MF_CHECKED } else { 0 },
             CMD_AUTOSTART,
@@ -374,7 +403,13 @@ impl App {
                 return;
             }
             _ => {
-                if let Some(&harness) = usize::try_from(command - CMD_HOOKS)
+                if let Some(&ms) = usize::try_from(command - CMD_POLL)
+                    .ok()
+                    .and_then(|index| settings::POLL_CHOICES.get(index))
+                {
+                    self.shared.set_poll_ms(ms);
+                    let _ = settings::set_poll_ms(ms);
+                } else if let Some(&harness) = usize::try_from(command - CMD_HOOKS)
                     .ok()
                     .and_then(|index| Harness::ALL.get(index))
                 {

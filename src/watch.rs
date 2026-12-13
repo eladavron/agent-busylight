@@ -19,11 +19,10 @@ use crate::light::Shared;
 use crate::sessions::{self, IDLE_STALE, Light};
 use crate::{copilot, settings, wsl};
 
-const LOCAL_POLL: Duration = Duration::from_secs(1);
 /// `\\wsl.localhost` is slow, so WSL logs are checked less often.
 const WSL_POLL: Duration = Duration::from_secs(5);
-/// Logs untouched for `IDLE_STALE` are only checked this often.
-const QUIET_RECHECK: Duration = Duration::from_secs(10);
+/// How often `run` checks whether to stop or to scan again.
+const TICK: Duration = Duration::from_millis(25);
 /// A newly found log is read from this far before its end, and so is a log
 /// that grew by more than `MAX_READ` since the last check.
 const TAIL: u64 = 64 * 1024;
@@ -38,7 +37,7 @@ struct Chat {
     offset: u64,
     /// The log's size and time at the last check.
     seen: (u64, Option<SystemTime>),
-    checked_at: Option<Instant>,
+    /// No activity for `IDLE_STALE`.
     quiet: bool,
     /// The time of a hook-written state file found when following started,
     /// left from an earlier chat run; only a change to it means the hook runs.
@@ -52,7 +51,6 @@ impl Chat {
         Chat {
             offset: 0,
             seen: (0, None),
-            checked_at: None,
             quiet: false,
             found: hook_written(state_file),
             hooked: false,
@@ -91,7 +89,7 @@ pub fn run(shared: &Shared) {
                 prefix: prefix.clone(),
                 paused: shared.remote && shared.paused.load(Relaxed),
             };
-            scan(&local_root, &mut local, &output, now);
+            scan(&local_root, &mut local, &output);
             if now >= next_wsl {
                 next_wsl = now + WSL_POLL;
                 // Reading the folders of a stopped distro would start it.
@@ -105,7 +103,7 @@ pub fn run(shared: &Shared) {
                             .collect()
                     });
                     for (dir, chats) in roots {
-                        scan(dir, chats, &output, now);
+                        scan(dir, chats, &output);
                     }
                 }
             }
@@ -113,9 +111,10 @@ pub fn run(shared: &Shared) {
             local.clear();
             wsl_roots.clear();
         }
-        let wake = now + LOCAL_POLL;
+        // Read each time, so a change in the tray menu applies at once.
+        let wake = now + shared.poll();
         while !shared.stop.load(Relaxed) && Instant::now() < wake {
-            sleep(Duration::from_millis(100));
+            sleep(TICK);
         }
     }
 }
@@ -134,8 +133,9 @@ fn wsl_session_dirs(distro: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Checks every chat folder in `dir` and records what changed.
-fn scan(dir: &Path, chats: &mut Chats, output: &Output, now: Instant) {
+/// Checks every chat folder in `dir` and records what changed. Only the logs'
+/// sizes and times are read, unless a log changed.
+fn scan(dir: &Path, chats: &mut Chats, output: &Output) {
     let Ok(entries) = fs::read_dir(dir) else {
         chats.clear();
         return;
@@ -152,10 +152,6 @@ fn scan(dir: &Path, chats: &mut Chats, output: &Output, now: Instant) {
             .entry(id.clone())
             .or_insert_with(|| Chat::new(&state_path(&id, output)));
         present.insert(id.clone());
-        if chat.quiet && chat.checked_at.is_some_and(|at| now - at < QUIET_RECHECK) {
-            continue;
-        }
-        chat.checked_at = Some(now);
         let log = entry.path().join(EVENTS_FILE);
         let Ok(meta) = fs::metadata(&log) else {
             continue;
@@ -386,7 +382,7 @@ mod tests {
             let mut file = File::options().create(true).append(true).open(&log).unwrap();
             file.write_all(text.as_bytes()).unwrap();
         };
-        let scan_now = |chats: &mut Chats| scan(&logs, chats, &output, Instant::now());
+        let scan_now = |chats: &mut Chats| scan(&logs, chats, &output);
 
         append("{\"type\":\"user.message\",\"data\":{}}\n{\"type\":\"hook.start\",\"da");
         scan_now(&mut chats);
@@ -449,7 +445,7 @@ mod tests {
             paused: false,
         };
         let mut chats = Chats::new();
-        scan(&logs, &mut chats, &output, Instant::now());
+        scan(&logs, &mut chats, &output);
 
         assert!(!chats["chat-2"].hooked);
         assert_eq!(fs::read_to_string(&state).unwrap(), "busy\n");
