@@ -86,6 +86,7 @@ The icon is a dot in the light's current colour (a grey ring when no chat is act
 - **Hooks:** one entry per agent (GitHub Copilot, Claude Code), ticked when its hooks are installed. Click one to add or remove its hooks, on Windows and in WSL. An agent that isn't ticked and wasn't found shows "(not detected)"; you can still add its hooks. Use this after installing an agent, or to stop one agent driving the light. Unticking GitHub Copilot also stops the tray app following Copilot's session logs.
 - **Check for changes every:** how often the tray app checks chat states and Copilot's session logs: 250 ms (the default), 500 ms, 750 ms or 1 s. Shorter means the light reacts sooner.
 - **Start with Windows:** turns autostart on or off.
+- **Version:** the installed version (also shown in the tooltip).
 - **Quit:** turns the light off and exits.
 
 Settings are stored under `HKEY_CURRENT_USER\Software\AgentBusylight`.

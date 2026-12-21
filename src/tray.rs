@@ -28,7 +28,7 @@ use crate::harness::Harness;
 use crate::icons::Icons;
 use crate::light::{self, Report, Shared};
 use crate::sessions::Light;
-use crate::{APP_NAME, autostart, folder_dialog, settings, watch, wide};
+use crate::{APP_NAME, VERSION, autostart, folder_dialog, settings, watch, wide};
 
 /// Registered by the tray window; the setup exe finds the running tray app by it.
 pub const WINDOW_CLASS: &str = "AgentBusylightTray";
@@ -248,6 +248,7 @@ fn show_menu() {
             "Start with Windows",
         );
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        add(MF_STRING | MF_GRAYED, 0, &format!("Version {VERSION}"));
         add(MF_STRING, CMD_QUIT, "Quit");
 
         let mut cursor = POINT { x: 0, y: 0 };
@@ -361,7 +362,7 @@ impl App {
         data.hIcon = self.icons.for_report(&report, self.shared.remote);
         let (status, device) = describe(&report, self.shared.remote);
         let server = if self.shared.remote { " (server)" } else { "" };
-        let tip: Vec<u16> = format!("{APP_NAME}{server}\n{status}\n{device}")
+        let tip: Vec<u16> = format!("{APP_NAME} {VERSION}{server}\n{status}\n{device}")
             .encode_utf16()
             .collect();
         let len = tip.len().min(data.szTip.len() - 1);
