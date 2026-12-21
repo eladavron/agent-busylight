@@ -115,6 +115,7 @@ Copilot still writes each chat's events to `~/.copilot/session-state/<chat>/even
 
 - A chat whose hook runs (Copilot CLI, or VS Code where hooks are allowed) is left to the hook: once the hook updates that chat, the tray app stops reading its log.
 - Every 250 ms (set under **Check for changes every** in the tray menu) it checks only the logs' sizes and times, which takes a few milliseconds. It reads only what was added, and only the last 64 KB of a log it hasn't read before.
+- When a chat's folder is deleted, its state is cleared. VS Code starts short-lived background sessions (for example to name a chat) and deletes them within a couple of seconds, often before their log says they ended.
 - Chats in WSL distros are followed through `\\wsl.localhost` every 5 seconds, only in running distros.
 - On an RDP server, the server's tray app follows the server's logs and reports the chats to your PC, like the hook does. The server's tray app must be running for this.
 - The logs are an internal Copilot format, so a Copilot update could stop this working.

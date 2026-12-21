@@ -164,7 +164,24 @@ fn scan(dir: &Path, chats: &mut Chats, output: &Output) {
         chat.seen = seen;
         follow(&id, &log, chat, first, output);
     }
-    chats.retain(|id, _| present.contains(id));
+    chats.retain(|id, chat| {
+        let keep = present.contains(id);
+        if !keep && !chat.hooked {
+            forget(id, output);
+        }
+        keep
+    });
+}
+
+/// Clears the state of a chat whose folder was deleted. Copilot deletes the
+/// short-lived sessions it runs for itself (such as naming a chat), often before
+/// their log says they ended, which would leave them busy until the timeout.
+fn forget(id: &str, output: &Output) {
+    let path = state_path(id, output);
+    let by_watcher = fs::read_to_string(&path).is_ok_and(|text| text.ends_with('\n') && Light::parse(&text).is_some());
+    if by_watcher && fs::remove_file(&path).is_ok() {
+        log(&format!("chat {id}: its folder was deleted, so it was cleared"));
+    }
 }
 
 /// Reads what was added to the log and records the chat's latest state.
@@ -416,6 +433,42 @@ mod tests {
         append("{\"type\":\"session.shutdown\",\"data\":{}}\n");
         scan_now(&mut chats);
         assert_eq!(fs::read_to_string(&state).unwrap(), "attention");
+
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn clears_a_chat_whose_folder_was_deleted() {
+        let base = std::env::temp_dir().join(format!("agent-busylight-deleted-{}", std::process::id()));
+        let (logs, states) = (base.join("session-state"), base.join("sessions"));
+        for id in ["side", "hooked"] {
+            fs::create_dir_all(logs.join(id)).unwrap();
+            fs::write(
+                logs.join(id).join(EVENTS_FILE),
+                "{\"type\":\"user.message\",\"data\":{}}\n",
+            )
+            .unwrap();
+        }
+        let output = Output {
+            dir: states.clone(),
+            prefix: String::new(),
+            paused: false,
+        };
+        let mut chats = Chats::new();
+        scan(&logs, &mut chats, &output);
+        let (side, hooked) = (
+            states.join(hook::file_name("side")),
+            states.join(hook::file_name("hooked")),
+        );
+        assert_eq!(fs::read_to_string(&side).unwrap(), "busy\n");
+        // A hook took over this one: its state isn't the watcher's to clear.
+        fs::write(&hooked, "busy").unwrap();
+
+        fs::remove_dir_all(logs.join("side")).unwrap();
+        fs::remove_dir_all(logs.join("hooked")).unwrap();
+        scan(&logs, &mut chats, &output);
+        assert!(!side.exists());
+        assert_eq!(fs::read_to_string(&hooked).unwrap(), "busy");
 
         fs::remove_dir_all(base).unwrap();
     }
